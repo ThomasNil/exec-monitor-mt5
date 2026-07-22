@@ -224,6 +224,14 @@ double            g_em_sum_slippage_mny  = 0.0;
 double            g_em_sum_execution_ms  = 0.0;
 double            g_em_sum_spread_fill   = 0.0;
 
+//--- Recent-events ring: the last N LIVE events (not backfill), for the Standard dashboard's
+//--- per-symbol drill-down and "recent fills" list. Backfill goes straight to SQLite via
+//--- EM_PersistEvent and never enters this ring, so the dashboard reflects live session activity.
+#define EM_RECENT_MAX 256
+EMExecEvent       g_em_recent[EM_RECENT_MAX];
+int               g_em_recent_head       = 0;   // next write index
+int               g_em_recent_count      = 0;   // valid entries <= EM_RECENT_MAX
+
 //+------------------------------------------------------------------+
 //| Internal: escape single quotes for SQL string literals            |
 //+------------------------------------------------------------------+
@@ -575,6 +583,11 @@ void EM_ProcessDeal(const ulong deal_ticket)
    g_em_last_event = ev;
    g_em_has_last_event = true;
 
+   //--- push into the recent-events ring for the Standard dashboard
+   g_em_recent[g_em_recent_head] = ev;
+   g_em_recent_head = (g_em_recent_head + 1) % EM_RECENT_MAX;
+   if(g_em_recent_count < EM_RECENT_MAX) g_em_recent_count++;
+
    if(g_em_persist_sqlite && !MQLInfoInteger(MQL_TESTER))
       EM_PersistEvent(ev);
   }
@@ -600,6 +613,7 @@ void EM_Init(const int tick_buffer_size, const int max_active_symbols, const int
    g_em_sum_slippage_pts = 0.0; g_em_sum_slippage_mny = 0.0;
    g_em_sum_execution_ms = 0.0; g_em_sum_spread_fill = 0.0;
    g_em_has_last_event = false;
+   g_em_recent_head = 0; g_em_recent_count = 0;
 
    if(g_em_persist_sqlite && !MQLInfoInteger(MQL_TESTER))
      {
@@ -779,6 +793,23 @@ bool EM_GetLastEvent(EMExecEvent &out)
   {
    if(!g_em_has_last_event) return false;
    out = g_em_last_event;
+   return true;
+  }
+
+//+------------------------------------------------------------------+
+//| Public: recent-events ring accessors for the Standard dashboard.  |
+//| Index 0 is the most recent live event; up to EM_RecentCount()-1.  |
+//+------------------------------------------------------------------+
+int EM_RecentCount()
+  {
+   return g_em_recent_count;
+  }
+
+bool EM_GetRecentEvent(const int i, EMExecEvent &out)
+  {
+   if(i < 0 || i >= g_em_recent_count) return false;
+   int idx = (g_em_recent_head - 1 - i + 2 * EM_RECENT_MAX) % EM_RECENT_MAX;
+   out = g_em_recent[idx];
    return true;
   }
 

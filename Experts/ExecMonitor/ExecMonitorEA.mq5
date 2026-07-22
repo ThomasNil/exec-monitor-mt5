@@ -13,21 +13,24 @@
 
 #include <FyrAlgo\ExecMonitor.mqh>
 #include <FyrAlgo\ExecMonitorPanel.mqh>
+#include <FyrAlgo\ExecMonitorPnL.mqh>
+#include <FyrAlgo\ExecMonitorStandard.mqh>
 #include <FyrAlgo\ExecMonitorUpload.mqh>
 
 enum ENUM_EM_DASHBOARD_MODE
   {
-   EM_DASHBOARD_OFF      = 0,   // no on-chart panel
-   EM_DASHBOARD_LIGHT    = 1,   // lightweight text panel (implemented)
-   EM_DASHBOARD_STANDARD = 2    // nicer canvas panel (not implemented yet -- falls back to Light)
+   EM_DASHBOARD_OFF      = 0,   // no on-chart panel (lightest -- for latency-sensitive setups)
+   EM_DASHBOARD_LIGHT    = 1,   // lightweight text panel, minimal resource use
+   EM_DASHBOARD_STANDARD = 2    // canvas panel: tabs (Execution / PnL), symbol/EA drill-down
   };
 
 input group "=== Dashboard ==="
-input ENUM_EM_DASHBOARD_MODE InpDashboardMode   = EM_DASHBOARD_LIGHT;
+input ENUM_EM_DASHBOARD_MODE InpDashboardMode   = EM_DASHBOARD_STANDARD;
 input int                    InpPanelX          = 10;
 input int                    InpPanelY          = 20;
-input color                  InpPanelTextColor  = clrWhite;
-input color                  InpPanelBgColor    = clrDarkSlateGray;
+input color                  InpPanelTextColor  = clrWhite;         // Light mode only
+input color                  InpPanelBgColor    = clrDarkSlateGray; // Light mode only
+input bool                   InpPnlSeedToday    = true;             // seed the PnL tab from today's history on attach
 
 input group "=== Symbol Tracking ==="
 input int                    InpMaxActiveSymbols    = 10;    // symbols tracked at once (LRU-evicted beyond this)
@@ -60,8 +63,15 @@ int OnInit()
    EM_Init(InpTickBufferSize, InpMaxActiveSymbols, InpActiveSymbolIdleMin,
            InpTailLookbackMs, InpTailMaxPoints, InpPersistToSqlite);
 
+   // Per-EA PnL tracking (local-only, never uploaded) feeds the Standard panel's PnL tab.
+   EM_PnL_Init(InpPnlSeedToday);
+
    if(InpDashboardMode == EM_DASHBOARD_STANDARD)
-      Print("ExecMonitorEA: Standard dashboard mode is not implemented yet, falling back to Light.");
+     {
+      if(!EM_Std_Init(InpPanelX, InpPanelY))
+         Print("ExecMonitorEA: Standard panel failed to initialize.");
+      ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, false); // clicks only; no per-move event spam
+     }
 
    // One-shot history import (slippage + execution time only). Runs on every attach while
    // enabled; it is idempotent (INSERT OR IGNORE), so re-scans import nothing already stored.
@@ -87,6 +97,7 @@ void OnDeinit(const int reason)
    EventKillTimer();
    EM_Deinit();
    EM_PanelDestroy();
+   EM_Std_Destroy();
   }
 
 //+------------------------------------------------------------------+
@@ -103,8 +114,10 @@ void OnTick()
 void OnTimer()
   {
    EM_OnTimer();
-   if(InpDashboardMode != EM_DASHBOARD_OFF)
+   if(InpDashboardMode == EM_DASHBOARD_LIGHT)
       EM_PanelUpdate(InpPanelX, InpPanelY, InpPanelTextColor, InpPanelBgColor);
+   else if(InpDashboardMode == EM_DASHBOARD_STANDARD)
+      EM_Std_Update();
    if(InpUploadEnabled && !MQLInfoInteger(MQL_TESTER))
       EM_Upload_OnTimer();
   }
@@ -118,4 +131,14 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
                          const MqlTradeResult &result)
   {
    EM_OnTradeTransaction(trans);
+   EM_PnL_OnTradeTransaction(trans);
+  }
+
+//+------------------------------------------------------------------+
+//| Chart event handler -- forwards clicks to the Standard panel.     |
+//+------------------------------------------------------------------+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+  {
+   if(InpDashboardMode == EM_DASHBOARD_STANDARD && id == CHARTEVENT_CLICK)
+      EM_Std_OnClick((int)lparam, (int)dparam);
   }

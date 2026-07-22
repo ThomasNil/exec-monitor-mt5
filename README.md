@@ -30,6 +30,24 @@ each fill — sourced straight from your terminal's own trade history, not a mar
 All of it is logged locally to a SQLite database (`Common\Files\FyrAlgo\exec_monitor.sqlite`) that
 you can query yourself, plus a live on-chart panel.
 
+## The on-chart dashboard
+
+Three modes via `InpDashboardMode`, so you only pay for what you want:
+
+- **Off** — no panel at all (lightest; for latency-sensitive setups where every millisecond counts).
+- **Light** — a compact text panel with the session totals. Minimal resource use.
+- **Standard** — a canvas panel with two tabs you click between:
+  - **Execution** — session totals up top (avg slippage, execution time, spread, ping), and a list
+    of the symbols you've traded below. Click a symbol to drill into its own numbers and a slippage
+    sparkline; click **Total** to go back.
+  - **PnL** — today's profit/loss **per EA (magic number)**, so you can see at a glance which of
+    your strategies is making or losing money on this account, plus win rate and trade count. Click
+    an EA to drill in. **This PnL data never leaves your machine** — it is tracked in a completely
+    separate local structure from the execution data, and the upload path can't touch it.
+
+The Standard panel only redraws on a timer (about once a second) and on clicks, never on every
+market tick, so it stays cheap.
+
 ## Privacy
 
 - Your broker login is **never transmitted**. If you opt into sharing data (see below), only
@@ -66,7 +84,8 @@ accounts reporting, the more useful the comparison is for everyone. This is enti
 
 | Input | Default | What it does |
 |---|---|---|
-| `InpDashboardMode` | Light | On-chart panel: Off / Light (text) / Standard (planned, not yet built) |
+| `InpDashboardMode` | Standard | On-chart panel: Off / Light (text) / Standard (tabbed canvas, see above) |
+| `InpPnlSeedToday` | true | Seed the PnL tab from today's closed trades on attach |
 | `InpBackfillHistory` | true | One-time import of past deals on attach |
 | `InpBackfillFromDate` | 0 (auto) | How far back to backfill; 0 = 5 years |
 | `InpUploadEnabled` | true | Upload to the shared backend (see Data sharing above) |
