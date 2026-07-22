@@ -81,6 +81,14 @@ In the reference EA it is driven by the `InpBackfillFromDate` input (a datetime;
 
 Because of the `UNIQUE(account_login, deal_ticket)` constraint plus `INSERT OR IGNORE`, backfill and live capture are safe to mix in any order: a deal already logged live is never duplicated by a later backfill, and vice versa. Older databases created before the `backfilled` column are migrated automatically on open (`ALTER TABLE ... ADD COLUMN`).
 
+## On-chart dashboards
+
+Three companion modules, selected by `InpDashboardMode` (Off / Light / Standard):
+
+- `ExecMonitorPanel.mqh` — the **Light** panel: a few `OBJ_LABEL` lines, cheap, redrawn each timer tick.
+- `ExecMonitorStandard.mqh` — the **Standard** panel: a `CCanvas` bitmap (324×378) with two tabs (Execution / PnL), a clickable symbol/EA list, and a drill-down detail view. Fixed dark theme (a HUD on a dark chart, not a themeable document). Redraws only on the timer tick and on clicks (`CHARTEVENT_CLICK`, mapped to the panel's screen rectangle), never per market tick. Per-symbol aggregation is computed from a **recent-events ring** in `ExecMonitor.mqh` (`EM_RECENT_MAX = 256`, exposed via `EM_RecentCount`/`EM_GetRecentEvent`) that holds only **live** events — backfill goes straight to SQLite and never enters the ring, so the dashboard reflects live session activity. The Total overview instead uses the session-wide `EM_GetAggregateStats`, so a symbol drill-down (rolling last-256 window) and Total (whole session) can differ slightly by design.
+- `ExecMonitorPnL.mqh` — feeds the Standard panel's **PnL** tab: net PnL (profit + swap + commission) per magic number, today-scoped (seeded from history on attach, then accumulated live). **Deliberately local-only** — a separate structure from the execution pipeline, with no code path that uploads it, since per-strategy PnL is more sensitive than the anonymized execution metrics.
+
 ## Slippage sign convention
 
 Positive = worse than requested (unfavorable to the trader): for a BUY, filling above the requested price; for a SELL, filling below it. Negative = price improvement.
