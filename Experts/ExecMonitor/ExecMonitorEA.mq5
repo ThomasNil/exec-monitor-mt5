@@ -12,10 +12,10 @@
 #property strict
 
 #include <FyrAlgo\ExecMonitor.mqh>
-#include <FyrAlgo\ExecMonitorPanel.mqh>
+#include <FyrAlgo\ExecMonitorUpload.mqh>   // before the panels: they read its sharing status
 #include <FyrAlgo\ExecMonitorPnL.mqh>
+#include <FyrAlgo\ExecMonitorPanel.mqh>
 #include <FyrAlgo\ExecMonitorStandard.mqh>
-#include <FyrAlgo\ExecMonitorUpload.mqh>
 
 enum ENUM_EM_DASHBOARD_MODE
   {

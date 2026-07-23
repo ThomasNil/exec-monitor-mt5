@@ -64,6 +64,11 @@ By default this EA also uploads your (anonymized) execution data to a shared bac
 `api.fyralgo.com`, which aggregates it into public broker execution-quality rankings — the more
 accounts reporting, the more useful the comparison is for everyone. This is entirely optional:
 
+- A one-time dialog on first install tells you sharing is on, what is and isn't sent, and how to
+  turn it off — you are not opted in silently.
+- Both dashboards show a live **sharing status** (`Sharing on · N queued`, or
+  `BLOCKED · whitelist URL · N queued` if the WebRequest URL hasn't been allowed yet), so a
+  misconfigured setup is visible instead of failing quietly.
 - Set `InpUploadEnabled = false` to keep everything local-only.
 - Demo and contest accounts are never included in the public rankings even if upload is enabled
   (the backend filters them out; they're accepted so the EA doesn't keep retrying them, but never

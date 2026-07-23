@@ -62,7 +62,7 @@ void EM_PanelUpdate(const int x, const int y, const color text_color, const colo
    EMAggregateStats stats;
    EM_GetAggregateStats(stats);
 
-   int line_count = 7;
+   int line_count = 8;   // 7 metric lines + the sharing status line
    string bg_name = EM_PANEL_PREFIX + "Background";
    if(ObjectFind(0, bg_name) < 0)
      {
@@ -105,6 +105,15 @@ void EM_PanelUpdate(const int x, const int y, const color text_color, const colo
                                     has_last ? StringFormat("%s %s %+.2fpts", last_ev.symbol, last_ev.deal_type,
                                                              last_ev.slippage_points) : "--"),
                    x, y, has_last ? EM_PanelSlipColor(last_ev.slippage_points, text_color) : EM_LT_FAINT);
+
+   // Sharing status. A missing WebRequest whitelist otherwise fails silently -- the local queue
+   // grows and nothing ever tells the trader their data isn't reaching the index.
+   int up_state, up_queue; datetime up_last_ok;
+   EM_Upload_GetStatus(up_state, up_queue, up_last_ok);
+   color up_clr = EM_LT_FAINT;
+   if(up_state == EM_UP_OK)                                  up_clr = EM_LT_EMERALD;
+   if(up_state == EM_UP_BLOCKED || up_state == EM_UP_ERROR)   up_clr = EM_LT_ORANGE;
+   EM_PanelSetLine(7, EM_Upload_StatusText(), x, y, up_clr);
   }
 
 //+------------------------------------------------------------------+

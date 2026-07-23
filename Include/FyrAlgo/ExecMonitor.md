@@ -1,6 +1,6 @@
 # ExecMonitor — measuring real execution quality per deal
 
-`Include/FyrAlgo/ExecMonitor.mqh` turns any chart into an execution-quality monitor: for every deal that lands on the account — placed by this EA, another EA, or manually — it records slippage, execution time, spread at the moment of fill, spread context around the fill, and terminal-to-server ping. This is phase 1 of the Spread-Slippage-Execution project: local measurement and a live dashboard, no network upload yet.
+`Include/FyrAlgo/ExecMonitor.mqh` turns any chart into an execution-quality monitor: for every deal that lands on the account — placed by this EA, another EA, or manually — it records slippage, execution time, spread at the moment of fill, spread context around the fill, and terminal-to-server ping. Measurements are logged locally to SQLite and, if sharing is enabled, uploaded in anonymised batches to the public broker index backend (`ExecMonitorUpload.mqh`).
 
 ## Storage location
 
@@ -8,7 +8,7 @@
 
 ## Reference EA
 
-`Experts/ExecMonitor/ExecMonitorEA.mq5` is a thin shell: it places no trades, manages no positions, and can run on its own dedicated chart without interfering with any other EA on the account. It wires `ExecMonitor.mqh` (tracking/persistence) to `ExecMonitorPanel.mqh` (the on-chart "Light" dashboard).
+`Experts/ExecMonitor/ExecMonitorEA.mq5` is a thin shell: it places no trades, manages no positions, and can run on its own dedicated chart without interfering with any other EA on the account. It wires `ExecMonitor.mqh` (tracking/persistence) to the dashboards (`ExecMonitorPanel.mqh` / `ExecMonitorStandard.mqh`), per-EA PnL (`ExecMonitorPnL.mqh`) and the upload queue (`ExecMonitorUpload.mqh`).
 
 ## Why every deal, not just this EA's
 
@@ -59,7 +59,7 @@ See `Experts/ExecMonitor/ExecMonitorEA.mq5` for a complete reference implementat
 
 ## Schema: table `executions`
 
-**Identity/metadata** — `id`, `event_time`, `account_login`, `broker`, `server`, `currency`, `account_type`, `symbol`, `deal_ticket`, `order_ticket`, `position_id`, `deal_type` (BUY/SELL), `entry_type` (`ENUM_DEAL_ENTRY`), `volume`, `magic`, `comment`. `symbol` is stored **raw** as the broker names it — the same instrument appears under different names across brokers (`XAUUSD`, `XAUUSD-ECN`, `XAUUSDm`; `NAS100`, `USTECH`); normalization to a canonical instrument is a backend concern, so the client never mangles the name. `currency` (`ACCOUNT_CURRENCY`) is needed to interpret `slippage_money`, which is otherwise ambiguous — cent accounts report money in cents. `account_type` is `REAL`/`DEMO`/`CONTEST`/`UNKNOWN` from `ACCOUNT_TRADE_MODE`; **only `REAL` should ever be uploaded to the central backend** — demo/contest fills are not representative. Everything is still logged locally regardless (a demo user testing an EA still gets their panel); the demo filter belongs at the upload boundary (phase 2), with the server rejecting non-`REAL` as a second line of defense.
+**Identity/metadata** — `id`, `event_time`, `account_login`, `broker`, `server`, `currency`, `account_type`, `symbol`, `deal_ticket`, `order_ticket`, `position_id`, `deal_type` (BUY/SELL), `entry_type` (`ENUM_DEAL_ENTRY`), `volume`, `magic`, `comment`. `symbol` is stored **raw** as the broker names it — the same instrument appears under different names across brokers (`XAUUSD`, `XAUUSD-ECN`, `XAUUSDm`; `NAS100`, `USTECH`); normalization to a canonical instrument is a backend concern, so the client never mangles the name. `currency` (`ACCOUNT_CURRENCY`) is needed to interpret `slippage_money`, which is otherwise ambiguous — cent accounts report money in cents. `account_type` is `REAL`/`DEMO`/`CONTEST`/`UNKNOWN` from `ACCOUNT_TRADE_MODE`; **only `REAL` should ever be uploaded to the central backend** — demo/contest fills are not representative. Everything is still logged locally regardless (a demo user testing an EA still gets their panel); the demo filter is applied at the upload boundary, with the server rejecting non-`REAL` as a second line of defense.
 
 **Execution quality** — `requested_price` (from `ORDER_PRICE_OPEN`), `fill_price` (`DEAL_PRICE`), `slippage_points`, `slippage_money` (price difference converted via `SYMBOL_TRADE_TICK_SIZE`/`SYMBOL_TRADE_TICK_VALUE` × volume — a point-in-time approximation, not exact for instruments where tick value varies with price), `order_data_ok` (false when the originating order couldn't be read, in which case slippage/execution-time fields are meaningless zeros, not real measurements), `order_type` (`ENUM_ORDER_TYPE` of the originating order), `exec_metrics_valid`, `setup_time_msc`, `deal_time_msc`, `execution_ms`, `ping_us` (`TERMINAL_PING_LAST`).
 
@@ -71,7 +71,7 @@ Execution time and slippage are only meaningful for **market orders** (`ORDER_TY
 
 **Source flag** — `backfilled` (INTEGER, default 0): `1` for rows reconstructed from history by the backfill import (see below), `0` for rows captured live. Backfilled rows carry real `execution_ms`/`slippage_*`/`order_type` but have **no** ping or spread context — `ping_us = -1` and all `spread_*` fields are `0` placeholders, not measurements. Filter on `backfilled = 0` when you need the full data class, and treat backfilled rows as a thinner "slippage + execution time only" set.
 
-**Reserved for phase 2** — `uploaded` (INTEGER, default 0): not read or written yet; will flag rows already sent once WebRequest upload exists.
+**Upload queue** — `uploaded` (INTEGER, default 0): the durable send queue. `ExecMonitorUpload.mqh` batches rows where `uploaded = 0`, POSTs them, and only marks them `1` on a confirmed `200` — so a failed or blocked upload never loses data, it just leaves the row queued for the next attempt. The queue survives restarts because it lives in SQLite rather than memory.
 
 ## History backfill
 
@@ -87,6 +87,7 @@ Three companion modules, selected by `InpDashboardMode` (Off / Light / Standard)
 
 - `ExecMonitorPanel.mqh` — the **Light** panel: a few `OBJ_LABEL` lines, cheap, redrawn each timer tick.
 - `ExecMonitorStandard.mqh` — the **Standard** panel: a `CCanvas` bitmap (324×378) with two tabs (Execution / PnL), a clickable symbol/EA list, and a drill-down detail view. Fixed dark theme (a HUD on a dark chart, not a themeable document). Redraws only on the timer tick and on clicks (`CHARTEVENT_CLICK`, mapped to the panel's screen rectangle), never per market tick. Per-symbol aggregation is computed from a **recent-events ring** in `ExecMonitor.mqh` (`EM_RECENT_MAX = 256`, exposed via `EM_RecentCount`/`EM_GetRecentEvent`) that holds only **live** events — backfill goes straight to SQLite and never enters the ring, so the dashboard reflects live session activity. The Total overview instead uses the session-wide `EM_GetAggregateStats`, so a symbol drill-down (rolling last-256 window) and Total (whole session) can differ slightly by design.
+- `ExecMonitorUpload.mqh` — the upload queue, and the **sharing status** both panels display (`EM_Upload_GetStatus` / `EM_Upload_StatusText`). Because a missing WebRequest whitelist otherwise fails completely silently — the local queue just grows — the panels show the state (`Sharing on · N queued`, `BLOCKED · whitelist URL · N queued`, `Sharing off`) with the pending-queue depth, so the cost of an un-whitelisted setup is visible rather than invisible. A one-time dialog on first install discloses that sharing is on by default, states that the broker login and P&L are never sent, and carries the whitelist instruction; it is persisted in `client_config` so it appears once per installation, not on every restart.
 - `ExecMonitorPnL.mqh` — feeds the Standard panel's **PnL** tab: net PnL (profit + swap + commission) per magic number, today-scoped (seeded from history on attach, then accumulated live). **Deliberately local-only** — a separate structure from the execution pipeline, with no code path that uploads it, since per-strategy PnL is more sensitive than the anonymized execution metrics.
 
 ## Slippage sign convention

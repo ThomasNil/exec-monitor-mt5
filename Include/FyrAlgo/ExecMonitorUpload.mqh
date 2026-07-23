@@ -28,6 +28,15 @@
 //+------------------------------------------------------------------+
 #property copyright "FyrAlgo"
 
+//--- sharing status, surfaced by both dashboards so the user can see at a glance whether their
+//--- data is actually reaching the backend. Without this, a missing WebRequest whitelist fails
+//--- silently: the queue just grows and nothing ever tells the trader.
+#define EM_UP_DISABLED 0   // InpUploadEnabled = false
+#define EM_UP_PENDING  1   // enabled, not registered yet
+#define EM_UP_OK       2   // last upload succeeded
+#define EM_UP_BLOCKED  3   // WebRequest not whitelisted (error 4014)
+#define EM_UP_ERROR    4   // network / server error
+
 //--- module state
 string   g_em_upload_backend_url      = "";
 string   g_em_upload_install_id       = "";
@@ -36,6 +45,9 @@ int      g_em_upload_batch_size       = 50;
 int      g_em_upload_interval_sec     = 45;
 datetime g_em_upload_last_attempt     = 0;
 bool     g_em_upload_whitelist_warned = false;
+int      g_em_upload_state            = EM_UP_DISABLED;
+datetime g_em_upload_last_ok          = 0;
+int      g_em_upload_queue            = 0;
 
 //+------------------------------------------------------------------+
 //| Internal: escape a string for embedding in a JSON string literal  |
@@ -200,6 +212,7 @@ bool EM_Upload_Register()
       int err = GetLastError();
       if(err == 4014)
         {
+         g_em_upload_state = EM_UP_BLOCKED;
          if(!g_em_upload_whitelist_warned)
            {
             Print("ExecMonitor: WebRequest blocked -- add '", g_em_upload_backend_url,
@@ -208,7 +221,10 @@ bool EM_Upload_Register()
            }
         }
       else
+        {
+         g_em_upload_state = EM_UP_ERROR;
          Print("ExecMonitor: register request failed, error ", err);
+        }
       return false;
      }
 
@@ -362,6 +378,7 @@ void EM_Upload_SendBatch()
       int err = GetLastError();
       if(err == 4014)
         {
+         g_em_upload_state = EM_UP_BLOCKED;
          if(!g_em_upload_whitelist_warned)
            {
             Print("ExecMonitor: WebRequest blocked -- add '", g_em_upload_backend_url,
@@ -370,7 +387,10 @@ void EM_Upload_SendBatch()
            }
         }
       else
+        {
+         g_em_upload_state = EM_UP_ERROR;
          Print("ExecMonitor: upload request failed, error ", err);
+        }
       return; // rows stay queued, retried next timer tick
      }
 
@@ -379,6 +399,7 @@ void EM_Upload_SendBatch()
    if(status == 401)
      {
       // api_key rejected or revoked -- drop it so the next timer tick re-registers.
+      g_em_upload_state = EM_UP_PENDING;
       Print("ExecMonitor: upload rejected (401), will re-register: ", response);
       g_em_upload_api_key = "";
       EM_Upload_SetConfig("api_key", "");
@@ -387,6 +408,7 @@ void EM_Upload_SendBatch()
 
    if(status != 200)
      {
+      g_em_upload_state = EM_UP_ERROR;
       Print("ExecMonitor: upload HTTP ", status, ": ", response);
       return; // rows stay queued, retried next timer tick
      }
@@ -396,6 +418,8 @@ void EM_Upload_SendBatch()
       id_list += (i > 0 ? "," : "") + IntegerToString(ids[i]);
    DatabaseExecute(g_em_db, "UPDATE executions SET uploaded=1 WHERE id IN (" + id_list + ")");
 
+   g_em_upload_state   = EM_UP_OK;
+   g_em_upload_last_ok = TimeCurrent();
    Print("ExecMonitor: uploaded ", count, " event(s), server response: ", response);
   }
 
@@ -411,8 +435,24 @@ void EM_Upload_Init(const string backend_url, const int batch_size, const int in
    g_em_upload_interval_sec     = interval_sec;
    g_em_upload_last_attempt     = 0;
    g_em_upload_whitelist_warned = false;
+   g_em_upload_state            = EM_UP_PENDING;
 
    EM_Upload_EnsureConfigTable();
+
+   // One-time disclosure, shown once per installation (persisted, so it does not nag on restart).
+   // Data sharing is on by default, which is only defensible if the user is actually told -- a
+   // silent default is the problem, an informed one is not. The same dialog carries the WebRequest
+   // whitelist instruction, since without it nothing can be sent anyway.
+   string notice_seen;
+   if(!EM_Upload_GetConfig("notice_shown", notice_seen) || notice_seen != "1")
+     {
+      Alert("ExecMonitor shares anonymised execution quality data (slippage, execution time, ",
+            "spread) to build a public broker index. Your broker login is never sent, and your ",
+            "P&L is never uploaded at all. To allow it, add ", backend_url,
+            " under Tools > Options > Expert Advisors > 'Allow WebRequest for listed URL'. ",
+            "To opt out entirely, set InpUploadEnabled = false.");
+      EM_Upload_SetConfig("notice_shown", "1");
+     }
 
    string existing_install_id;
    if(!EM_Upload_GetConfig("install_id", existing_install_id) || existing_install_id == "")
@@ -439,6 +479,20 @@ void EM_Upload_OnTimer()
    if(TimeCurrent() - g_em_upload_last_attempt < g_em_upload_interval_sec) return;
    g_em_upload_last_attempt = TimeCurrent();
 
+   // Refresh the pending-queue depth for the dashboards. Cheap, and only once per upload cycle --
+   // showing the backlog is what makes an un-whitelisted setup visibly costly rather than silent.
+   if(g_em_db != INVALID_HANDLE)
+     {
+      int req = DatabasePrepare(g_em_db, "SELECT COUNT(*) FROM executions WHERE uploaded=0");
+      if(req != INVALID_HANDLE)
+        {
+         long n = 0;
+         if(DatabaseRead(req)) DatabaseColumnLong(req, 0, n);
+         DatabaseFinalize(req);
+         g_em_upload_queue = (int)n;
+        }
+     }
+
    if(g_em_upload_api_key == "")
      {
       EM_Upload_Register(); // next tick will attempt the batch send once this succeeds
@@ -446,4 +500,31 @@ void EM_Upload_OnTimer()
      }
 
    EM_Upload_SendBatch();
+  }
+
+//+------------------------------------------------------------------+
+//| Public: sharing status for the dashboards.                        |
+//| state is one of the EM_UP_* constants.                            |
+//+------------------------------------------------------------------+
+void EM_Upload_GetStatus(int &state, int &queue_depth, datetime &last_ok)
+  {
+   state       = g_em_upload_state;
+   queue_depth = g_em_upload_queue;
+   last_ok     = g_em_upload_last_ok;
+  }
+
+//+------------------------------------------------------------------+
+//| Public: short human-readable status line for a panel.             |
+//+------------------------------------------------------------------+
+string EM_Upload_StatusText()
+  {
+   switch(g_em_upload_state)
+     {
+      case EM_UP_DISABLED: return "Sharing off";
+      case EM_UP_PENDING:  return "Sharing: connecting...";
+      case EM_UP_OK:       return StringFormat("Sharing on · %d queued", g_em_upload_queue);
+      case EM_UP_BLOCKED:  return StringFormat("BLOCKED · whitelist URL · %d queued", g_em_upload_queue);
+      case EM_UP_ERROR:    return StringFormat("Sharing error · %d queued", g_em_upload_queue);
+     }
+   return "Sharing: unknown";
   }

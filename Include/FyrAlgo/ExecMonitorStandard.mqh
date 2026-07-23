@@ -153,6 +153,28 @@ void EM_Std_DrawHeader()
   }
 
 //+------------------------------------------------------------------+
+//| Internal: sharing status strip along the bottom edge. A missing   |
+//| WebRequest whitelist otherwise fails completely silently -- the   |
+//| queue just grows and nothing on screen ever says so.              |
+//+------------------------------------------------------------------+
+void EM_Std_DrawStatus()
+  {
+   int state, queue; datetime last_ok;
+   EM_Upload_GetStatus(state, queue, last_ok);
+
+   color c = EM_CLR_FAINT;
+   if(state == EM_UP_OK)      c = EM_CLR_EMERALD;
+   if(state == EM_UP_BLOCKED) c = EM_CLR_ORANGE;
+   if(state == EM_UP_ERROR)   c = EM_CLR_ORANGE;
+
+   int y = g_em_std_h - 17;
+   g_em_std.LineHorizontal(0, g_em_std_w - 1, y - 4, EM_Std_A(EM_CLR_GRID));
+   g_em_std.FillCircle(12, y + 6, 3, EM_Std_A(c));
+   EM_Std_Font(90);
+   g_em_std.TextOut(21, y + 1, EM_Upload_StatusText(), EM_Std_A(c), TA_LEFT | TA_TOP);
+  }
+
+//+------------------------------------------------------------------+
 //| Internal: draw the two tabs and record their hit band.           |
 //+------------------------------------------------------------------+
 void EM_Std_DrawTabs()
@@ -302,7 +324,7 @@ void EM_Std_DrawExecList(const int ly)
       for(int k = i + 1; k < an; k++)
          if(agg[k].trades > agg[i].trades) { EMStdSymAgg t = agg[i]; agg[i] = agg[k]; agg[k] = t; }
 
-   int max_rows = (g_em_std_h - ly) / g_em_std_row_h;
+   int max_rows = (g_em_std_h - ly - 22) / g_em_std_row_h; // -22 leaves the status strip room
    int row = 0;
 
    // "Total" pseudo-row
@@ -410,7 +432,7 @@ void EM_Std_DrawPnlList(const int ly)
       for(int k = i + 1; k < cnt; k++)
          if(items[k].net_pnl > items[i].net_pnl) { EMPnLEntry t = items[i]; items[i] = items[k]; items[k] = t; }
 
-   int max_rows = (g_em_std_h - ly) / g_em_std_row_h;
+   int max_rows = (g_em_std_h - ly - 22) / g_em_std_row_h; // -22 leaves the status strip room
    int row = 0;
 
    // "Total" pseudo-row
@@ -487,6 +509,7 @@ void EM_Std_Update()
    int content_y = 64;
    int list_y    = 190;
    g_em_std.LineHorizontal(0, g_em_std_w - 1, list_y - 8, EM_Std_A(EM_CLR_GRID));
+   EM_Std_DrawStatus();
 
    if(g_em_std_tab == EM_STD_TAB_EXEC)
      {
